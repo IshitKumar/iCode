@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>I-Code 32 | Encoder & Scanner</title>
+<style>
+:root{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#172033;background:#f4f6fa}
+*{box-sizing:border-box}body{margin:0;padding:24px 14px 48px}.wrap{max-width:850px;margin:auto}
+header{text-align:center;margin:12px 0 26px}h1{margin:0;font-size:clamp(28px,5vw,42px)}header p{color:#637083;margin:8px 0}
+.card{background:white;border:1px solid #e1e6ef;border-radius:18px;padding:20px;margin:14px 0;box-shadow:0 5px 22px #1720330a}
+.tabs{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:18px 0}
+button,.file-label{border:0;border-radius:11px;padding:12px 16px;font-weight:650;font-size:15px;cursor:pointer;background:#172033;color:white}
+button.secondary{background:#e9edf5;color:#172033}button:disabled{opacity:.45;cursor:not-allowed}
+.tabs button{padding:16px 10px;font-size:16px}.tabs button.active{background:#2459d3;color:white}
+.panel{display:none}.panel.active{display:block}
+label{display:block;font-weight:650;margin:12px 0 7px}
+textarea,input{width:100%;border:1px solid #cfd6e2;border-radius:10px;padding:12px;font:15px ui-monospace,monospace}
+textarea{min-height:95px;resize:vertical}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}.row button{flex:1}
+.small{font-size:13px;color:#667386;line-height:1.5}.status{margin-top:10px;font-size:14px;min-height:20px}.good{color:#147a45}.bad{color:#b42318}
+#codeCanvas{display:block;width:min(100%,470px);height:auto;margin:16px auto;border:1px solid #e2e5eb;border-radius:8px;background:white}
+.stats{display:flex;gap:12px;flex-wrap:wrap;color:#5f6c80;font-size:13px}
+video{width:100%;max-height:440px;background:#111;border-radius:12px;display:block;object-fit:cover}
+.camera-wrap{position:relative;margin-top:12px}
+.guide{position:absolute;left:50%;top:50%;width:min(82vw,360px);aspect-ratio:1;transform:translate(-50%,-50%);border:2px solid #45e08b;box-shadow:0 0 0 999px #0005;pointer-events:none;border-radius:8px}
+.result{background:#f0f5ff;border:1px solid #d7e3ff;padding:14px;border-radius:12px;margin-top:12px;word-break:break-word;font-size:18px;font-weight:650}
+.hidden{display:none!important}
+footer{text-align:center;color:#7a8595;font-size:12px;margin-top:26px}
+@media(max-width:520px){body{padding:12px 10px 32px}.card{padding:15px}.tabs{gap:7px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header><h1>I-Code 32</h1><p>Your 32 × 32 dot-based data code</p></header>
+<div class="tabs">
+<button id="makeTab" class="active">Make I-Code</button>
+<button id="scanTab" class="secondary">Scan I-Code</button>
+</div>
+
+<section id="makePanel" class="panel active card">
+<h2>Make I-Code</h2>
+<p class="small">Enter text to turn it into a 32 × 32 dot grid. Filled dot = 1; hollow dot = 0. Data is read left-to-right, row-by-row.</p>
+<label for="message">Text or link</label>
+<textarea id="message" maxlength="127" placeholder="Example: www.google.com">www.google.com</textarea>
+<div class="stats"><span id="charCount">14 / 127 characters</span><span>ASCII text · 1,024 bits</span></div>
+<div class="row">
+<button id="generateBtn">Generate I-Code</button>
+</div>
+<canvas id="codeCanvas" width="640" height="640" class="hidden"></canvas>
+<div class="row">
+<button id="downloadBtn" class="secondary" disabled>Download I-Code PNG</button>
+<button id="copyBinaryBtn" class="secondary" disabled>Copy binary</button>
+</div>
+<div id="makeStatus" class="status" aria-live="polite"></div>
+</section>
+
+<section id="scanPanel" class="panel card">
+<h2>Scan I-Code</h2>
+<p class="small">Choose camera scanning or paste the 1,024 binary digits. Camera scanning works best when the printed/displayed grid is flat, upright and fits inside the green square.</p>
+<div class="row">
+<button id="cameraChoice">Scan with camera</button>
+<button id="binaryChoice" class="secondary">Enter binary</button>
+</div>
+<div id="cameraArea" class="hidden">
+<div class="row">
+<button id="startCamera">Start camera</button>
+<button id="captureBtn" class="secondary" disabled>Capture & decode</button>
+<button id="stopCamera" class="secondary" disabled>Stop</button>
+</div>
+<div class="camera-wrap">
+<video id="video" autoplay playsinline muted></video>
+<div class="guide"></div>
+</div>
+<p class="small">Position the complete dot grid inside the green square. Keep the camera parallel to the code. This first version samples a straight-on image; it does not correct strong perspective distortion.</p>
+<div id="cameraStatus" class="status" aria-live="polite"></div>
+</div>
+<div id="binaryArea" class="hidden">
+<label for="binaryInput">Paste binary (spaces/newlines are allowed)</label>
+<textarea id="binaryInput" placeholder="Paste 1,024 bits containing only 0 and 1"></textarea>
+<button id="decodeBinaryBtn">Decode binary</button>
+<div id="binaryStatus" class="status" aria-live="polite"></div>
+</div>
+<div id="decodedArea" class="hidden">
+<label>Decoded text</label>
+<div id="decodedText" class="result"></div>
+<div class="row"><button id="copyTextBtn" class="secondary">Copy decoded text</button></div>
+</div>
+</section>
+<footer>I-Code 32 v1.0 · Text is encoded locally in your browser. No data is uploaded.</footer>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+let currentBits="",stream=null;
+function setTab(which){
+  const make=which==="make";
+  $("makePanel").classList.toggle("active",make);
+  $("scanPanel").classList.toggle("active",!make);
+  $("makeTab").classList.toggle("active",make);
+  $("makeTab").classList.toggle("secondary",!make);
+  $("scanTab").classList.toggle("active",!make);
+  $("scanTab").classList.toggle("secondary",make);
+}
+$("makeTab").onclick=()=>setTab("make");
+$("scanTab").onclick=()=>setTab("scan");
+$("message").addEventListener("input",()=>{$("charCount").textContent=[...$("message").value].length+" / 127 characters";});
+function encode(text){
+  const bytes=[];
+  for(let i=0;i<text.length;i++){
+    const c=text.charCodeAt(i);
+    if(c>127) throw Error("Version 1 supports ASCII characters only. Please use English letters, numbers and basic symbols.");
+    bytes.push(c);
+  }
+  if(bytes.length>127)throw Error("Maximum length is 127 ASCII characters.");
+  const len=bytes.length.toString(2).padStart(8,"0");
+  const payload=bytes.map(b=>b.toString(2).padStart(8,"0")).join("");
+  return (len+payload).padEnd(1024,"0");
+}
+function draw(bits){
+  const canvas=$("codeCanvas"),ctx=canvas.getContext("2d"),W=640;
+  ctx.fillStyle="#fff";ctx.fillRect(0,0,W,W);
+  const pad=32,cell=(W-2*pad)/32,rad=cell*.34;
+  ctx.fillStyle="#111";
+  for(let i=0;i<1024;i++){
+    const x=pad+(i%32+.5)*cell,y=pad+(Math.floor(i/32)+.5)*cell;
+    if(bits[i]==="1"){ctx.beginPath();ctx.arc(x,y,rad,0,Math.PI*2);ctx.fill();}
+    else{ctx.beginPath();ctx.arc(x,y,rad,0,Math.PI*2);ctx.strokeStyle="#222";ctx.lineWidth=2.2;ctx.stroke();}
+  }
+  // Thin boundary makes the grid easier to position in the camera guide.
+  ctx.strokeStyle="#777";ctx.lineWidth=2;ctx.strokeRect(pad,pad,W-2*pad,W-2*pad);
+  $("codeCanvas").classList.remove("hidden");
+}
+$("generateBtn").onclick=()=>{
+  try{
+    currentBits=encode($("message").value);
+    draw(currentBits);
+    $("downloadBtn").disabled=false;$("copyBinaryBtn").disabled=false;
+    $("makeStatus").className="status good";
+    $("makeStatus").textContent="I-Code generated successfully · 1,024 bits.";
+  }catch(e){$("makeStatus").className="status bad";$("makeStatus").textContent=e.message;}
+};
+$("downloadBtn").onclick=()=>{
+  const a=document.createElement("a");a.download="i-code-32.png";a.href=$("codeCanvas").toDataURL("image/png");a.click();
+};
+$("copyBinaryBtn").onclick=async()=>{
+  try{await navigator.clipboard.writeText(currentBits);$("makeStatus").textContent="1,024 binary digits copied.";}
+  catch(e){$("makeStatus").textContent="Clipboard access unavailable. Copy may require HTTPS.";}
+};
+function decode(bits){
+  if(!/^[01]{1024}$/.test(bits))throw Error("Enter exactly 1,024 binary digits.");
+  const length=parseInt(bits.slice(0,8),2);
+  if(length>127)throw Error("Invalid message length in header.");
+  let out="";
+  for(let i=0;i<length;i++){
+    const byte=parseInt(bits.slice(8+i*8,16+i*8),2);
+    if(byte>127)throw Error("This code contains a non-ASCII character; v1.0 supports ASCII only.");
+    out+=String.fromCharCode(byte);
+  }
+  return out;
+}
+function showDecoded(text){
+  $("decodedText").textContent=text.length?text:"(Empty message)";
+  $("decodedArea").classList.remove("hidden");
+}
+$("cameraChoice").onclick=()=>{$("cameraArea").classList.remove("hidden");$("binaryArea").classList.add("hidden");};
+$("binaryChoice").onclick=()=>{$("binaryArea").classList.remove("hidden");$("cameraArea").classList.add("hidden");};
+$("decodeBinaryBtn").onclick=()=>{
+  const bits=$("binaryInput").value.replace(/\s/g,"");
+  try{const text=decode(bits);showDecoded(text);$("binaryStatus").className="status good";$("binaryStatus").textContent="Decoded successfully.";}
+  catch(e){$("binaryStatus").className="status bad";$("binaryStatus").textContent=e.message;$("decodedArea").classList.add("hidden");}
+};
+$("copyTextBtn").onclick=async()=>{
+  try{await navigator.clipboard.writeText($("decodedText").textContent);}
+  catch(e){$("binaryStatus").textContent="Clipboard access unavailable; select and copy the result manually.";}
+};
+$("startCamera").onclick=async()=>{
+  if(!navigator.mediaDevices?.getUserMedia){$("cameraStatus").textContent="Camera access requires HTTPS (or localhost) and a supported browser.";return;}
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"}},audio:false});
+    $("video").srcObject=stream;
+    $("captureBtn").disabled=false;$("stopCamera").disabled=false;
+    $("cameraStatus").className="status good";$("cameraStatus").textContent="Camera ready. Align the grid inside the green square.";
+  }catch(e){$("cameraStatus").className="status bad";$("cameraStatus").textContent="Could not access camera: "+e.message;}
+};
+$("stopCamera").onclick=()=>{
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  stream=null;$("video").srcObject=null;$("captureBtn").disabled=true;$("stopCamera").disabled=true;
+};
+$("captureBtn").onclick=()=>{
+  const video=$("video");
+  if(!video.videoWidth){$("cameraStatus").textContent="Camera is not ready yet.";return;}
+  // Sample the centered square shown by the guide. The user aligns the complete grid to it.
+  const size=Math.min(video.videoWidth,video.videoHeight)*.82;
+  const sx=(video.videoWidth-size)/2,sy=(video.videoHeight-size)/2;
+  const c=document.createElement("canvas");c.width=320;c.height=320;
+  const ctx=c.getContext("2d",{willReadFrequently:true});
+  ctx.drawImage(video,sx,sy,size,size,0,0,320,320);
+  const image=ctx.getImageData(0,0,320,320).data;
+  let bits="";
+  // The printed grid has a small outer margin; sample the center of each of its 32 cells.
+  for(let r=0;r<32;r++)for(let col=0;col<32;col++){
+    const x=Math.round(320*(.05+(col+.5)*.90/32));
+    const y=Math.round(320*(.05+(r+.5)*.90/32));
+    const idx=(y*320+x)*4;
+    const brightness=(image[idx]*.299+image[idx+1]*.587+image[idx+2]*.114);
+    bits+=brightness<110?"1":"0";
+  }
+  try{
+    const text=decode(bits);showDecoded(text);
+    $("cameraStatus").className="status good";$("cameraStatus").textContent="Camera scan decoded successfully.";
+  }catch(e){
+    $("cameraStatus").className="status bad";
+    $("cameraStatus").textContent="Could not decode this capture. Align the full grid inside the guide, use good lighting, and try again. "+e.message;
+    $("decodedArea").classList.add("hidden");
+  }
+};
+</script>
+</body>
+</html>
