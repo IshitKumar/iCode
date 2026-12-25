@@ -87,7 +87,7 @@ footer{text-align:center;color:#7a8595;font-size:12px;margin-top:26px}
 <div class="row"><button id="copyTextBtn" class="secondary">Copy decoded text</button></div>
 </div>
 </section>
-<footer>I-Code 32 v1.1 · Text is encoded locally in your browser. No data is uploaded.</footer>
+<footer>I-Code 32 v1.3 · Text is encoded locally in your browser. No data is uploaded.</footer>
 </div>
 <script>
 const $=id=>document.getElementById(id);
@@ -190,53 +190,90 @@ $("startCamera").onclick=async()=>{
     $("cameraStatus").className="status good";$("cameraStatus").textContent="Camera ready. Fit the complete code inside the green square.";
   }catch(e){$("cameraStatus").className="status bad";$("cameraStatus").textContent="Could not access camera: "+e.message;}
 };
+let capturedImage=null;
 $("stopCamera").onclick=()=>{
   if(stream)stream.getTracks().forEach(t=>t.stop());
-  stream=null;$("video").srcObject=null;$("captureBtn").disabled=true;$("stopCamera").disabled=true;
+  stream=null;$("video").srcObject=null;
+  $("captureBtn").disabled=true;$("stopCamera").disabled=true;
+  $("detectBtn").disabled=true;
 };
 $("captureBtn").onclick=()=>{
   const video=$("video");
   if(!video.videoWidth){$("cameraStatus").textContent="Camera is not ready yet.";return;}
-  // Sample the centered square shown by the guide.
-  const size=Math.min(video.videoWidth,video.videoHeight)*.82;
-  const sx=(video.videoWidth-size)/2,sy=(video.videoHeight-size)/2;
-  const c=document.createElement("canvas");c.width=640;c.height=640;
-  const ctx=c.getContext("2d",{willReadFrequently:true});
-  ctx.drawImage(video,sx,sy,size,size,0,0,640,640);
-  const image=ctx.getImageData(0,0,640,640).data;
-  const samples=[];
-  for(let r=0;r<32;r++)for(let col=0;col<32;col++){
-    const cx=640*(.05+(col+.5)*.90/32);
-    const cy=640*(.05+(r+.5)*.90/32);
-    let total=0,count=0;
-    for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){
-      const x=Math.max(0,Math.min(639,Math.round(cx+dx)));
-      const y=Math.max(0,Math.min(639,Math.round(cy+dy)));
-      const idx=(y*640+x)*4;
-      total+=image[idx]*.299+image[idx+1]*.587+image[idx+2]*.114;
-      count++;
+  const side=Math.min(video.videoWidth,video.videoHeight);
+  const sx=(video.videoWidth-side)/2,sy=(video.videoHeight-side)/2;
+  const canvas=$("captureCanvas");
+  canvas.width=900;canvas.height=900;
+  const ctx=canvas.getContext("2d",{willReadFrequently:true});
+  ctx.drawImage(video,sx,sy,side,side,0,0,900,900);
+  capturedImage=ctx.getImageData(0,0,900,900);
+  canvas.classList.remove("hidden");
+  $("detectBtn").disabled=false;
+  $("cameraStatus").className="status good";
+  $("cameraStatus").textContent="Photo captured. Now press “Detect grid & decode”.";
+};
+$("detectBtn").onclick=()=>{
+  if(!capturedImage){$("cameraStatus").textContent="Capture an image first.";return;}
+  const {data,width,height}=capturedImage;
+  const grayAt=(x,y)=>{
+    const i=(y*width+x)*4;
+    return data[i]*.299+data[i+1]*.587+data[i+2]*.114;
+  };
+  const rowScore=new Array(height).fill(0),colScore=new Array(width).fill(0);
+  for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+    if(grayAt(x,y)<175){rowScore[y]++;colScore[x]++;}
+  }
+  // Locate the long horizontal and vertical edges of the printed square.
+  const findBorder=(scores,limit)=>{
+    const candidates=[];
+    const peak=Math.max(...scores);
+    // Relative threshold works whether the printed code occupies most of
+    // the photo or only its centre portion.
+    const cutoff=Math.max(limit*.12,peak*.78);
+    for(let i=0;i<scores.length;i++)if(scores[i]>cutoff)candidates.push(i);
+    const groups=[];
+    for(const v of candidates){
+      const last=groups[groups.length-1];
+      if(last&&v-last.end<=3){last.end=v;last.total+=scores[v];last.count++;}
+      else groups.push({start:v,end:v,total:scores[v],count:1});
     }
-    samples.push(total/count);
+    let best=null,bestScore=-1;
+    for(let a=0;a<groups.length;a++)for(let b=a+1;b<groups.length;b++){
+      const A=groups[a],B=groups[b],sep=B.start-A.end;
+      if(sep<limit*.45)continue;
+      const score=A.total/A.count+B.total/B.count+sep*.05;
+      if(score>bestScore){bestScore=score;best=[Math.round((A.start+A.end)/2),Math.round((B.start+B.end)/2)];}
+    }
+    return best;
+  };
+  const xb=findBorder(colScore,width),yb=findBorder(rowScore,height);
+  if(!xb||!yb){
+    $("cameraStatus").className="status bad";
+    $("cameraStatus").textContent="Square outline not found. Capture the entire code, including its thin outer border, and make it fill more of the photo.";
+    $("decodedArea").classList.add("hidden");return;
   }
-  // Adaptive Otsu threshold for varying camera exposure.
-  const hist=new Array(256).fill(0);
-  for(const value of samples)hist[Math.max(0,Math.min(255,Math.round(value)))]++;
-  let sum=0;for(let i=0;i<256;i++)sum+=i*hist[i];
-  let sumB=0,wB=0,best=-1,threshold=128;
-  for(let t=0;t<256;t++){
-    wB+=hist[t];if(!wB)continue;
-    const wF=1024-wB;if(!wF)break;
-    sumB+=t*hist[t];
-    const between=wB*wF*((sumB/wB)-(sum-sumB)/wF)**2;
-    if(between>best){best=between;threshold=t;}
+  const [left,right]=xb,[top,bottom]=yb,gridW=right-left,gridH=bottom-top;
+  const ratio=gridW/gridH;
+  if(gridW<250||gridH<250||ratio<.82||ratio>1.22){
+    $("cameraStatus").className="status bad";
+    $("cameraStatus").textContent="A possible outline was found, but it is not square enough. Retake the photo with the code facing the camera.";
+    $("decodedArea").classList.add("hidden");return;
   }
-  const bits=samples.map(v=>v<=threshold?"1":"0").join("");
-    try{
+  const canvas=$("captureCanvas"),ctx=canvas.getContext("2d");
+  ctx.strokeStyle="#00a85a";ctx.lineWidth=4;ctx.strokeRect(left,top,gridW,gridH);
+  let bits="";
+  for(let r=0;r<32;r++)for(let col=0;col<32;col++){
+    const x=Math.round(left+(col+.5)*gridW/32);
+    const y=Math.round(top+(r+.5)*gridH/32);
+    bits+=grayAt(x,y)<130?"1":"0";
+  }
+  try{
     const text=decode(bits);showDecoded(text);
-    $("cameraStatus").className="status good";$("cameraStatus").textContent="Camera scan decoded successfully.";
+    $("cameraStatus").className="status good";
+    $("cameraStatus").textContent=`Grid detected at (${left}, ${top})–(${right}, ${bottom}). Decoded successfully.`;
   }catch(e){
     $("cameraStatus").className="status bad";
-    $("cameraStatus").textContent="Could not decode. Make sure the complete square code fills the green guide, tap to focus, and try again. "+e.message;
+    $("cameraStatus").textContent="The outline was found, but decoding failed: "+e.message+" Retake a sharp, straight-on photo.";
     $("decodedArea").classList.add("hidden");
   }
 };
