@@ -23,7 +23,7 @@ textarea{min-height:95px;resize:vertical}
 .stats{display:flex;gap:12px;flex-wrap:wrap;color:#5f6c80;font-size:13px}
 video{width:100%;max-height:440px;background:#111;border-radius:12px;display:block;object-fit:cover}
 .camera-wrap{position:relative;margin-top:12px}
-.guide{position:absolute;left:50%;top:50%;width:min(82vw,360px);aspect-ratio:1;transform:translate(-50%,-50%);border:2px solid #45e08b;box-shadow:0 0 0 999px #0005;pointer-events:none;border-radius:8px}
+.guide{position:absolute;left:50%;top:50%;width:82%;aspect-ratio:1;transform:translate(-50%,-50%);border:2px solid #45e08b;box-shadow:0 0 0 999px #0005;pointer-events:none;border-radius:8px}
 .result{background:#f0f5ff;border:1px solid #d7e3ff;padding:14px;border-radius:12px;margin-top:12px;word-break:break-word;font-size:18px;font-weight:650}
 .hidden{display:none!important}
 footer{text-align:center;color:#7a8595;font-size:12px;margin-top:26px}
@@ -70,7 +70,7 @@ footer{text-align:center;color:#7a8595;font-size:12px;margin-top:26px}
 </div>
 <div class="camera-wrap">
 <video id="video" autoplay playsinline muted></video>
-<div class="guide"></div>
+<div class="guide" id="guide"></div>
 </div>
 <p class="small">Position the complete dot grid inside the green square. Keep the camera parallel to the code. This first version samples a straight-on image; it does not correct strong perspective distortion.</p>
 <div id="cameraStatus" class="status" aria-live="polite"></div>
@@ -87,7 +87,7 @@ footer{text-align:center;color:#7a8595;font-size:12px;margin-top:26px}
 <div class="row"><button id="copyTextBtn" class="secondary">Copy decoded text</button></div>
 </div>
 </section>
-<footer>I-Code 32 v1.0 · Text is encoded locally in your browser. No data is uploaded.</footer>
+<footer>I-Code 32 v1.1 · Text is encoded locally in your browser. No data is uploaded.</footer>
 </div>
 <script>
 const $=id=>document.getElementById(id);
@@ -178,8 +178,16 @@ $("startCamera").onclick=async()=>{
   try{
     stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"}},audio:false});
     $("video").srcObject=stream;
+    await $("video").play();
+    const fitGuide=()=>{
+      const rect=$("video").getBoundingClientRect();
+      $("guide").style.width=(Math.min(rect.width,rect.height)*.82)+"px";
+    };
+    $("video").onloadedmetadata=fitGuide;
+    requestAnimationFrame(fitGuide);
+    window.addEventListener("resize",fitGuide);
     $("captureBtn").disabled=false;$("stopCamera").disabled=false;
-    $("cameraStatus").className="status good";$("cameraStatus").textContent="Camera ready. Align the grid inside the green square.";
+    $("cameraStatus").className="status good";$("cameraStatus").textContent="Camera ready. Fit the complete code inside the green square.";
   }catch(e){$("cameraStatus").className="status bad";$("cameraStatus").textContent="Could not access camera: "+e.message;}
 };
 $("stopCamera").onclick=()=>{
@@ -189,28 +197,46 @@ $("stopCamera").onclick=()=>{
 $("captureBtn").onclick=()=>{
   const video=$("video");
   if(!video.videoWidth){$("cameraStatus").textContent="Camera is not ready yet.";return;}
-  // Sample the centered square shown by the guide. The user aligns the complete grid to it.
+  // Sample the centered square shown by the guide.
   const size=Math.min(video.videoWidth,video.videoHeight)*.82;
   const sx=(video.videoWidth-size)/2,sy=(video.videoHeight-size)/2;
-  const c=document.createElement("canvas");c.width=320;c.height=320;
+  const c=document.createElement("canvas");c.width=640;c.height=640;
   const ctx=c.getContext("2d",{willReadFrequently:true});
-  ctx.drawImage(video,sx,sy,size,size,0,0,320,320);
-  const image=ctx.getImageData(0,0,320,320).data;
-  let bits="";
-  // The printed grid has a small outer margin; sample the center of each of its 32 cells.
+  ctx.drawImage(video,sx,sy,size,size,0,0,640,640);
+  const image=ctx.getImageData(0,0,640,640).data;
+  const samples=[];
   for(let r=0;r<32;r++)for(let col=0;col<32;col++){
-    const x=Math.round(320*(.05+(col+.5)*.90/32));
-    const y=Math.round(320*(.05+(r+.5)*.90/32));
-    const idx=(y*320+x)*4;
-    const brightness=(image[idx]*.299+image[idx+1]*.587+image[idx+2]*.114);
-    bits+=brightness<110?"1":"0";
+    const cx=640*(.05+(col+.5)*.90/32);
+    const cy=640*(.05+(r+.5)*.90/32);
+    let total=0,count=0;
+    for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){
+      const x=Math.max(0,Math.min(639,Math.round(cx+dx)));
+      const y=Math.max(0,Math.min(639,Math.round(cy+dy)));
+      const idx=(y*640+x)*4;
+      total+=image[idx]*.299+image[idx+1]*.587+image[idx+2]*.114;
+      count++;
+    }
+    samples.push(total/count);
   }
-  try{
+  // Adaptive Otsu threshold for varying camera exposure.
+  const hist=new Array(256).fill(0);
+  for(const value of samples)hist[Math.max(0,Math.min(255,Math.round(value)))]++;
+  let sum=0;for(let i=0;i<256;i++)sum+=i*hist[i];
+  let sumB=0,wB=0,best=-1,threshold=128;
+  for(let t=0;t<256;t++){
+    wB+=hist[t];if(!wB)continue;
+    const wF=1024-wB;if(!wF)break;
+    sumB+=t*hist[t];
+    const between=wB*wF*((sumB/wB)-(sum-sumB)/wF)**2;
+    if(between>best){best=between;threshold=t;}
+  }
+  const bits=samples.map(v=>v<=threshold?"1":"0").join("");
+    try{
     const text=decode(bits);showDecoded(text);
     $("cameraStatus").className="status good";$("cameraStatus").textContent="Camera scan decoded successfully.";
   }catch(e){
     $("cameraStatus").className="status bad";
-    $("cameraStatus").textContent="Could not decode this capture. Align the full grid inside the guide, use good lighting, and try again. "+e.message;
+    $("cameraStatus").textContent="Could not decode. Make sure the complete square code fills the green guide, tap to focus, and try again. "+e.message;
     $("decodedArea").classList.add("hidden");
   }
 };
